@@ -9,6 +9,24 @@ namespace Depage\Search\Providers;
 class Pdo
 {
     /**
+     * @brief pdo
+     *
+     * database connection, as passed to the constructor
+     *
+     * @var \Depage\Db\Pdo
+     **/
+    protected $pdo;
+
+    /**
+     * @brief table
+     *
+     * name of the search table, including the prefix
+     *
+     * @var string
+     **/
+    protected $table;
+
+    /**
      * @brief urlFilter
      **/
     protected $urlFilter = "";
