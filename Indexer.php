@@ -3,6 +3,7 @@
 namespace Depage\Search;
 
 use Depage\Http\Request;
+use Depage\Http\Url;
 
 /**
  * brief Indexer
@@ -54,7 +55,12 @@ class Indexer
     /**
      * @brief xpathImages
      **/
-    protected $xpathImages = ".//img/@src | .//img/@srcset";
+    protected $xpathImages = ".//img/@src | .//img/@srcset | .//picture/source/@src | .//picture/source/@srcset";
+
+    /**
+     * @brief xpathHeaderImages
+     **/
+    protected $xpathHeaderImages = "/html/head/meta[@property = 'og:image']/@content";
 
     /**
      * @brief xpathLinks
@@ -110,18 +116,48 @@ class Indexer
      * @brief xpath
      **/
     protected $xpath = null;
+
+    /**
+     * @brief doc
+     **/
+    protected $doc = null;
+
+    /**
+     * @brief baseUrl
+     **/
+    protected $baseUrl = null;
+
+    /**
+     * @brief lastModified
+     **/
+    protected $lastModified = null;
+
+    /**
+     * @brief published
+     **/
+    protected $published = null;
+
+    /**
+     * @brief db
+     *
+     * optional, only needed by index() and remove(). the indexer can be used
+     * standalone to extract data from a page without writing it to the index.
+     **/
+    protected $db = null;
     // }}}
 
     // {{{ __construct()
     /**
      * @brief __construct
      *
-     * @param mixed
+     * @param mixed $db optional database connection
      * @return void
      **/
-    public function __construct($db)
+    public function __construct($db = null)
     {
-        $this->db = new Providers\Pdo($db);
+        if (!empty($db)) {
+            $this->db = new Providers\Pdo($db);
+        }
     }
     // }}}
     // {{{ index()
@@ -133,6 +169,8 @@ class Indexer
      **/
     public function index($url)
     {
+        $this->assertDatabase();
+
         $this->load($url);
 
         $title = $this->getTitle();
@@ -156,7 +194,27 @@ class Indexer
      **/
     public function remove($url)
     {
+        $this->assertDatabase();
+
         $this->db->remove($url);
+    }
+    // }}}
+    // {{{ assertDatabase()
+    /**
+     * @brief assertDatabase
+     *
+     * throws when a database is needed but none was passed to the constructor
+     *
+     * @return void
+     **/
+    protected function assertDatabase()
+    {
+        if (is_null($this->db)) {
+            throw new \RuntimeException(
+                "no database set for the search indexer, "
+                . "pass a PDO connection to " . __CLASS__ . "::__construct()"
+            );
+        }
     }
     // }}}
     // {{{ load()
@@ -174,6 +232,51 @@ class Indexer
         $response = $request->execute();
         $this->doc = $response->getXml();
 
+        $this->lastModified = $response->getLastModified();
+        $this->published = $response->getLastModified();
+
+        $this->loadXml($this->doc, $url);
+
+        return $this;
+    }
+    // }}}
+
+    // {{{ loadXml()
+    /**
+     * @brief loadXml
+     *
+     * parses an already available document or html string. this is used when
+     * the content was generated locally instead of being fetched over http,
+     * for example when indexing a page that is about to be published.
+     *
+     * @param mixed $content html string or DOMDocument
+     * @param mixed $url url the content belongs to, used to resolve relative links
+     * @return void
+     **/
+    public function loadXml($content, $url = "")
+    {
+        if (is_string($content)) {
+            // strip php tags from content
+            $content = preg_replace("/<\?php(.*?)\?>/s", "", $content);
+
+            $doc = new \DOMDocument();
+            $parsed = $this->loadHtmlSilently($doc, $content);
+
+            if (!$parsed) {
+                throw new \RuntimeException('Unable to parse content into XML');
+            }
+
+            $this->doc = $doc;
+        } else if (!is_a($content, "DOMDocument")) {
+            throw new \InvalidArgumentException('loaded content is not a DOMDocument');
+        } else {
+            $this->doc = $content;
+        }
+
+        $this->baseUrl = null;
+        $this->lastModified = null;
+        $this->published = null;
+
         $this->title = [];
         $this->description = [];
         $this->headlines = [];
@@ -181,20 +284,71 @@ class Indexer
         $this->images = [];
         $this->links = [];
 
-        $this->lastModified = $response->getLastModified();
-        $this->published = $response->getLastModified();
-
         $this->contentNodes = new \SplObjectStorage();
 
-        if (is_a($this->doc, "DOMDocument")) {
-            $this->xpath = new \DOMXPath($this->doc);
+        $this->xpath = new \DOMXPath($this->doc);
 
-            $this->extractContentNodes();
-        } else {
-            error_log("parse error for $url");
-        }
+        $this->extractBaseUrl($url);
+        $this->extractContentNodes();
 
         return $this;
+    }
+    // }}}
+    // {{{ loadHtmlSilently()
+    /**
+     * @brief loadHtmlSilently
+     *
+     * loads html without reporting the usual libxml warnings as php errors,
+     * the previous error handler and libxml settings are always restored
+     *
+     * @param mixed $doc
+     * @param mixed $content
+     * @return bool
+     **/
+    protected function loadHtmlSilently(\DOMDocument $doc, string $content): bool
+    {
+        set_error_handler(function () {});
+        $useInternalErrors = libxml_use_internal_errors(true);
+
+        try {
+            return $doc->loadHTML($content);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($useInternalErrors);
+
+            // pops the handler set above and reinstalls the previous one,
+            // calling set_error_handler() with the old value again would
+            // push a duplicate entry onto the stack
+            restore_error_handler();
+        }
+    }
+    // }}}
+
+    // {{{ extractBaseUrl()
+    /**
+     * @brief extractBaseUrl
+     *
+     * resolves the base url from the <base> element or falls back to the url
+     * of the loaded document, so that relative links and image sources can be
+     * turned into absolute ones
+     *
+     * @param mixed $url
+     * @return void
+     **/
+    protected function extractBaseUrl($url = "")
+    {
+        $nodes = $this->xpath->query($this->xpathBase);
+        foreach ($nodes as $node) {
+            $this->baseUrl = $node->nodeValue;
+        }
+
+        if (empty($this->baseUrl)) {
+            $this->baseUrl = $url;
+        }
+
+        if (!empty($this->baseUrl)) {
+            $this->baseUrl = substr($this->baseUrl, 0, strrpos($this->baseUrl, "/") + 1);
+        }
     }
     // }}}
 
@@ -215,15 +369,15 @@ class Indexer
         // extract content nodex
         $nodes = $this->xpath->query($this->xpathContent);
         foreach ($nodes as $node) {
-            $this->contentNodes->attach($node);
+            $this->contentNodes->offsetSet($node);
         }
 
         // remove node if parent node is already included
         foreach ($this->contentNodes as $node) {
             $parentNode = $node->parentNode;
             while ($parentNode != null) {
-                if ($this->contentNodes->contains($parentNode)) {
-                    $this->contentNodes->detach($node);
+                if ($this->contentNodes->offsetExists($parentNode)) {
+                    $this->contentNodes->offsetUnset($node);
                 }
                 $parentNode = $parentNode->parentNode;
             }
@@ -350,11 +504,17 @@ class Indexer
         $images = [];
 
         foreach ($this->contentNodes as $contentNode) {
+            // extract header images
+            $nodes = $this->xpath->query($this->xpathHeaderImages);
+            foreach ($nodes as $node) {
+                $images[] = $node->nodeValue;
+            }
+
             // extract images
             $nodes = $this->xpath->query($this->xpathImages, $contentNode);
             foreach ($nodes as $node) {
                 $src = $node->nodeValue;
-                if (preg_match_all("/([^ ]+) [^ ]+,?/", $src, $matches)) {
+                if (preg_match_all("/([^ ,]+) [^ ]+,?/", $src, $matches)) {
                     foreach ($matches[1] as $img) {
                         $images[] = $img;
                     }
@@ -364,9 +524,15 @@ class Indexer
             }
         }
 
-        $this->images = array_unique($images);
+        $images = array_unique($images);
 
-        // @todo update relative image paths to be dependent on base or on current url
+        // update relative image paths to be dependent on base or on current url
+        foreach ($images as &$image) {
+            $image = $this->getAbsolutePathTo($image);
+        }
+        unset($image);
+
+        $this->images = $images;
 
         return $this->images;
     }
@@ -379,7 +545,7 @@ class Indexer
      **/
     public function getLinks()
     {
-        $images = [];
+        $links = [];
 
         foreach ($this->contentNodes as $contentNode) {
             // extract links
@@ -392,11 +558,41 @@ class Indexer
             }
         }
 
+        // update relative links to be dependent on base or on current url
+        foreach ($links as &$link) {
+            $link = $this->getAbsolutePathTo($link);
+        }
+        unset($link);
+
         $this->links = array_unique($links);
 
-        // @todo update relative image paths to be dependent on base or on current url
-
         return $this->links;
+    }
+    // }}}
+    // {{{ getAbsolutePathTo()
+    /**
+     * @brief getAbsolutePathTo
+     *
+     * resolves a possibly relative path against the base url, absolute urls
+     * and other schemes are passed through unchanged
+     *
+     * @param mixed $path
+     * @return string
+     **/
+    protected function getAbsolutePathTo($path)
+    {
+        if (empty($this->baseUrl) || empty($path)) {
+            return $path;
+        }
+
+        // leave absolute urls, protocol relative urls and other schemes alone
+        if (preg_match("#^([a-z][a-z0-9+.-]*:)?//#i", $path)) {
+            return $path;
+        }
+
+        $url = new Url($this->baseUrl);
+
+        return $url->getAbsolutePathTo($path);
     }
     // }}}
     // {{{ getLastModified()
@@ -407,9 +603,15 @@ class Indexer
      **/
     public function getLastModified()
     {
-        $nodes = $this->xpath->query($this->xpathLastModified);
-        foreach ($nodes as $node) {
-            $this->lastModified = new \DateTimeImmutable($node->nodeValue);
+        if (is_null($this->lastModified) && !is_null($this->xpath)) {
+            $nodes = $this->xpath->query($this->xpathLastModified);
+            foreach ($nodes as $node) {
+                $this->lastModified = new \DateTimeImmutable($node->nodeValue);
+            }
+        }
+
+        if (is_null($this->lastModified)) {
+            $this->lastModified = new \DateTimeImmutable("now");
         }
 
         return $this->lastModified->format('Y-m-d H:i:s');
@@ -423,9 +625,15 @@ class Indexer
      **/
     public function getPublished()
     {
-        $nodes = $this->xpath->query($this->xpathPublished);
-        foreach ($nodes as $node) {
-            $this->published = new \DateTimeImmutable($node->nodeValue);
+        if (is_null($this->published) && !is_null($this->xpath)) {
+            $nodes = $this->xpath->query($this->xpathPublished);
+            foreach ($nodes as $node) {
+                $this->published = new \DateTimeImmutable($node->nodeValue);
+            }
+        }
+
+        if (is_null($this->published)) {
+            $this->published = $this->lastModified;
         }
 
         return $this->published->format('Y-m-d H:i:s');
