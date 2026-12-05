@@ -26,7 +26,12 @@ class Results implements \Iterator
     /**
      * @brief excerptLength
      **/
-    protected $excerptLength = 200;
+    protected int $excerptLength = 200;
+
+    /**
+     * @brief query
+     **/
+    protected string $query = "";
 
     // {{{ __construct()
     /**
@@ -80,7 +85,7 @@ class Results implements \Iterator
      *
      * @return void
      **/
-    public function rewind()
+    public function rewind(): void
     {
         $this->position = 0;
     }
@@ -89,9 +94,9 @@ class Results implements \Iterator
     /**
      * @brief current
      *
-     * @return void
+     * @return mixed
      **/
-    public function current()
+    public function current(): mixed
     {
         return $this->results[$this->position];
     }
@@ -100,9 +105,9 @@ class Results implements \Iterator
     /**
      * @brief key
      *
-     * @return void
+     * @return int
      **/
-    public function key()
+    public function key(): int
     {
         return $this->position;
     }
@@ -113,7 +118,7 @@ class Results implements \Iterator
      *
      * @return void
      **/
-    public function next()
+    public function next(): void
     {
         ++$this->position;
     }
@@ -122,9 +127,9 @@ class Results implements \Iterator
     /**
      * @brief valid
      *
-     * @return void
+     * @return bool
      **/
-    public function valid()
+    public function valid(): bool
     {
         return isset($this->results[$this->position]);
     }
