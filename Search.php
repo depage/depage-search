@@ -8,6 +8,8 @@ namespace Depage\Search;
  */
 class Search
 {
+    protected $pdo;
+
     // {{{ __construct()
     /**
      * @brief __construct
@@ -15,9 +17,9 @@ class Search
      * @param mixed
      * @return void
      **/
-    public function __construct($db)
+    public function __construct($pdo)
     {
-        $this->db = new Providers\Pdo($db);
+        $this->pdo = new Providers\Pdo($pdo);
     }
     // }}}
 
@@ -30,7 +32,7 @@ class Search
      **/
     public function setUrlFilter($filter)
     {
-        $this->db->setUrlFilter($filter);
+        $this->pdo->setUrlFilter($filter);
     }
     // }}}
     // {{{ query()
@@ -43,8 +45,8 @@ class Search
     public function query($search, $start = 0, $count = 20, $mode = null)
     {
         if (!empty($search)) {
-            $results = $this->db->query($search, $start, $count, $mode);
-            $maxCount = $this->db->queryCount($search);
+            $results = $this->pdo->query($search, $start, $count, $mode);
+            $maxCount = $this->pdo->queryCount($search);
 
             return new Results($search, $results, $maxCount);
         } else {
